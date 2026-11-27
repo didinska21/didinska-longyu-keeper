@@ -11,6 +11,10 @@ klaim settlement — semua jalan lewat API + RPC publik, tanpa browser dan
 - `longyu_keeper.py` — keeper utama (Python 3, hanya stdlib, termasuk
   implementasi Keccak-256 murni).
 - `auth_test.py` — alat diagnostik seeding token (tidak dipakai di VPS).
+- `seed_tokens.py` — seeder token SATU KALI (Playwright + Chromium):
+  menjalankan alur "Continue with X" asli di browser beneran memakai
+  cookie sesi X (`x_cookies.json`, tidak ikut repo), lalu menyimpan
+  token API ke `session.json`.
 - `session.json` — **tidak ikut repo** (rahasia). Berisi installId + token
   API; dibuat sekali saat seeding, lalu token diperbarui sendiri lewat
   refresh token.
@@ -36,7 +40,11 @@ klaim settlement — semua jalan lewat API + RPC publik, tanpa browser dan
 ```bash
 git clone https://github.com/didinska21/didinska-longyu-keeper.git
 cd didinska-longyu-keeper
-# letakkan session.json hasil seeding di folder ini, lalu:
+# SEKALI SAJA — seeding token (butuh x_cookies.json dari Potato di folder ini):
+python3 -m venv .venv && .venv/bin/pip install playwright==1.56.0
+.venv/bin/playwright install chromium
+.venv/bin/python seed_tokens.py        # menghasilkan session.json
+rm x_cookies.json                      # cookie X tidak diperlukan lagi
 chmod 600 session.json
 python3 longyu_keeper.py --once   # tes sekali jalan
 screen -dmS longyu bash -c 'cd ~/didinska-longyu-keeper && python3 longyu_keeper.py > keeper.out 2>&1'
