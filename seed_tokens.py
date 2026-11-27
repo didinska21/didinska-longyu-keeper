@@ -20,6 +20,7 @@ from playwright.sync_api import sync_playwright
 
 
 def main() -> int:
+    headed = "--headed" in sys.argv
     cookies = json.load(open(COOKIE_FILE))
     with sync_playwright() as p:
         proxy = None
@@ -31,7 +32,7 @@ def main() -> int:
                 proxy["username"] = urllib.parse.unquote(u.username)
             if u.password:
                 proxy["password"] = urllib.parse.unquote(u.password)
-        browser = p.chromium.launch(headless=True, proxy=proxy)
+        browser = p.chromium.launch(headless=not headed, proxy=proxy)
         ctx = browser.new_context(
             locale="en-US",
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -46,6 +47,25 @@ def main() -> int:
                         "domain": domain, "path": "/", "secure": True})
         ctx.add_cookies(jar)
         page = ctx.new_page()
+        netlog = []
+        authorize_url = [None]
+
+        def on_request(req):
+            if "x.com/i/oauth2/authorize" in req.url:
+                authorize_url[0] = req.url
+
+        def on_response(resp):
+            if len(netlog) < 25 and ("x.com" in resp.url or
+                                     "twimg.com" in resp.url):
+                netlog.append(f"resp {resp.status} {resp.url[:110]}")
+
+        def on_failed(req):
+            if len(netlog) < 25:
+                netlog.append(f"FAILED {req.failure} {req.url[:110]}")
+
+        page.on("request", on_request)
+        page.on("response", on_response)
+        page.on("requestfailed", on_failed)
         page.goto("https://mine.longyu.network/", wait_until="domcontentloaded",
                   timeout=60000)
         page.wait_for_timeout(3000)
@@ -82,6 +102,37 @@ def main() -> int:
             print(f"  attempt {attempt + 1}: no button yet, "
                   f"buttons={page.locator('button').count()}, "
                   f"body_len={len(page.content())}")
+        if not clicked and authorize_url[0]:
+            print("page stayed empty; retrying authorize URL in a fresh tab")
+            page2 = ctx.new_page()
+            page2.on("response", on_response)
+            page2.on("requestfailed", on_failed)
+            try:
+                resp = page2.goto(authorize_url[0],
+                                  wait_until="domcontentloaded", timeout=60000)
+                print("direct goto status:", resp.status if resp else None)
+            except Exception as e:
+                print("direct goto error:", str(e)[:200])
+            for attempt in range(6):
+                page2.wait_for_timeout(5000)
+                for label in ("Authorize app", "Izinkan aplikasi",
+                              "Authorize", "Allow", "Izinkan"):
+                    cand = page2.get_by_role("button", name=label)
+                    if cand.count() == 0:
+                        cand = page2.get_by_text(label, exact=True)
+                    if cand.count() > 0:
+                        try:
+                            cand.first.click(timeout=5000)
+                            clicked = label
+                            page = page2
+                            break
+                        except Exception:
+                            continue
+                if clicked:
+                    break
+                print(f"  retry {attempt + 1}: buttons="
+                      f"{page2.locator('button').count()}, "
+                      f"body_len={len(page2.content())}")
         if not clicked:
             texts = []
             try:
@@ -93,6 +144,7 @@ def main() -> int:
             print("page title:", page.title())
             print("content head:", page.content()[:800].replace("\n", " "))
             print("console tail:", msgs[-6:])
+            print("netlog:", netlog)
             page.screenshot(path=os.path.join(HERE, "seed_fail.png"))
             browser.close()
             return 1
