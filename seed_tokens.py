@@ -55,20 +55,33 @@ def main() -> int:
         btn.first.click()
         page.wait_for_url("**x.com/i/oauth2/authorize**", timeout=60000)
         print("on X consent page")
-        page.wait_for_timeout(4000)
+        msgs = []
+        page.on("console", lambda m: msgs.append(f"console:{m.type}:{m.text[:120]}"))
+        page.on("pageerror", lambda e: msgs.append(f"pageerror:{str(e)[:160]}"))
+        try:
+            page.wait_for_load_state("networkidle", timeout=60000)
+        except Exception:
+            print("networkidle timeout (continuing)")
         clicked = None
-        for label in ("Authorize app", "Izinkan aplikasi", "Authorize",
-                      "Allow", "Izinkan", "Continue", "Lanjutkan"):
-            cand = page.get_by_role("button", name=label)
-            if cand.count() == 0:
-                cand = page.get_by_text(label, exact=True)
-            if cand.count() > 0:
-                try:
-                    cand.first.click(timeout=5000)
-                    clicked = label
-                    break
-                except Exception:
-                    continue
+        for attempt in range(12):
+            page.wait_for_timeout(5000)
+            for label in ("Authorize app", "Izinkan aplikasi", "Authorize",
+                          "Allow", "Izinkan", "Continue", "Lanjutkan"):
+                cand = page.get_by_role("button", name=label)
+                if cand.count() == 0:
+                    cand = page.get_by_text(label, exact=True)
+                if cand.count() > 0:
+                    try:
+                        cand.first.click(timeout=5000)
+                        clicked = label
+                        break
+                    except Exception:
+                        continue
+            if clicked:
+                break
+            print(f"  attempt {attempt + 1}: no button yet, "
+                  f"buttons={page.locator('button').count()}, "
+                  f"body_len={len(page.content())}")
         if not clicked:
             texts = []
             try:
@@ -76,7 +89,10 @@ def main() -> int:
             except Exception:
                 pass
             print("NO authorize button found. Buttons on page:", texts)
+            print("final URL:", page.url)
             print("page title:", page.title())
+            print("content head:", page.content()[:800].replace("\n", " "))
+            print("console tail:", msgs[-6:])
             page.screenshot(path=os.path.join(HERE, "seed_fail.png"))
             browser.close()
             return 1
