@@ -19,19 +19,29 @@ OUT_FILE = os.path.join(HERE, "session.json")
 from playwright.sync_api import sync_playwright
 
 
+def _proxy_from_url(raw):
+    u = urllib.parse.urlparse(raw)
+    proxy = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
+    if u.username:
+        proxy["username"] = urllib.parse.unquote(u.username)
+    if u.password:
+        proxy["password"] = urllib.parse.unquote(u.password)
+    return proxy
+
+
 def main() -> int:
     headed = "--headed" in sys.argv
     cookies = json.load(open(COOKIE_FILE))
     with sync_playwright() as p:
         proxy = None
-        raw = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
-        if raw:
-            u = urllib.parse.urlparse(raw)
-            proxy = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
-            if u.username:
-                proxy["username"] = urllib.parse.unquote(u.username)
-            if u.password:
-                proxy["password"] = urllib.parse.unquote(u.password)
+        if "--proxy-stdin" in sys.argv:
+            line = sys.stdin.readline().strip()
+            if line:
+                proxy = _proxy_from_url(line)
+        if proxy is None:
+            raw = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+            if raw and "hatch-egress" not in raw:
+                proxy = _proxy_from_url(raw)
         browser = p.chromium.launch(headless=not headed, proxy=proxy)
         ctx = browser.new_context(
             locale="en-US",
