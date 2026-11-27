@@ -55,12 +55,33 @@ def main() -> int:
         btn.first.click()
         page.wait_for_url("**x.com/i/oauth2/authorize**", timeout=60000)
         print("on X consent page")
-        auth = page.get_by_role("button", name="Authorize app")
-        if auth.count() == 0:
-            auth = page.get_by_text("Authorize app")
-        auth.first.wait_for(state="visible", timeout=30000)
-        auth.first.click()
-        print("consent clicked; waiting for tokens in localStorage")
+        page.wait_for_timeout(4000)
+        clicked = None
+        for label in ("Authorize app", "Izinkan aplikasi", "Authorize",
+                      "Allow", "Izinkan", "Continue", "Lanjutkan"):
+            cand = page.get_by_role("button", name=label)
+            if cand.count() == 0:
+                cand = page.get_by_text(label, exact=True)
+            if cand.count() > 0:
+                try:
+                    cand.first.click(timeout=5000)
+                    clicked = label
+                    break
+                except Exception:
+                    continue
+        if not clicked:
+            texts = []
+            try:
+                texts = page.locator("button").all_inner_texts()
+            except Exception:
+                pass
+            print("NO authorize button found. Buttons on page:", texts)
+            print("page title:", page.title())
+            page.screenshot(path=os.path.join(HERE, "seed_fail.png"))
+            browser.close()
+            return 1
+        print("consent clicked via button:", clicked)
+        print("waiting for tokens in localStorage")
         tokens_raw = None
         for _ in range(60):
             page.wait_for_timeout(1000)
