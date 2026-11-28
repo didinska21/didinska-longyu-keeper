@@ -39,6 +39,13 @@ def main() -> int:
             if line:
                 proxy = _proxy_from_url(line)
         if proxy is None:
+            pfile = os.path.join(HERE, "proxy.txt")
+            if os.path.exists(pfile):
+                line = open(pfile).read().strip().splitlines()
+                if line and line[0].strip():
+                    proxy = _proxy_from_url(line[0].strip())
+                    print("proxy loaded from proxy.txt")
+        if proxy is None:
             raw = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
             if raw and "hatch-egress" not in raw:
                 proxy = _proxy_from_url(raw)

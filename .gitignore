@@ -1,8 +1,1 @@
-session.json
-*.log
-keeper.out
-nohup.out
-__pycache__/
-x_cookies.json
-seed_fail.png
-.venv/
+proxy.txt
