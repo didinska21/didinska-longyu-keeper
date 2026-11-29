@@ -36,7 +36,7 @@ Run:  python3 longyu_keeper.py            (daemon loop)
 State: session.json next to the script (installId + tokens, mode 600).
 No private key is ever needed or touched by this keeper.
 """
-import hashlib, json, os, sys, time, urllib.request, urllib.error
+import hashlib, json, os, re, sys, time, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_FILE = os.path.join(HERE, "session.json")
@@ -275,6 +275,7 @@ class Keeper:
             return False
         status, body = self.api("POST", "/v1/mining/start", payload)
         log("mining/start:", status, json.dumps(body)[:200])
+        self.note_retry_after(status, body)
         return status == 200
 
     def heartbeat(self):
@@ -283,7 +284,21 @@ class Keeper:
                                 {"index": cp["index"], "parts": cp["parts"]})
         if status != 200:
             log("mining/check failed", status, body)
+            self.note_retry_after(status, body)
         return status == 200
+
+    def note_retry_after(self, status, body):
+        """On HTTP 429, remember the server's 'retry in N minutes' so the
+        main loop can back off instead of hammering the endpoint."""
+        if status != 429:
+            return
+        msg = ""
+        if isinstance(body, dict):
+            msg = str(body.get("message") or body.get("error") or "")
+        m = re.search(r"retry in (\d+) minute", msg)
+        if m:
+            self.retry_after_sec = int(m.group(1)) * 60 + 30
+            log(f"rate-limited: backing off {self.retry_after_sec}s")
 
     def maybe_claim(self):
         status, body = self.api("GET", "/v1/rewards")
@@ -318,9 +333,18 @@ class Keeper:
                 continue
             session = st.get("session")
             log("status:", json.dumps(st)[:220])
+            now = int(time.time())
+            session_active = False
             if session:
+                try:
+                    session_active = int(session.get("endsAt") or 0) > now
+                except (TypeError, ValueError):
+                    session_active = False
+            if session_active:
                 self.heartbeat()
             else:
+                if session:
+                    log("previous session expired; starting a new one")
                 if self.start_session():
                     self.heartbeat()
                 elif once:
@@ -330,7 +354,11 @@ class Keeper:
                 last_claim_check = time.time()
             if once:
                 return
-            time.sleep(HEARTBEAT_SEC)
+            if getattr(self, "retry_after_sec", 0):
+                time.sleep(self.retry_after_sec)
+                self.retry_after_sec = 0
+            else:
+                time.sleep(HEARTBEAT_SEC)
 
 
 if __name__ == "__main__":
