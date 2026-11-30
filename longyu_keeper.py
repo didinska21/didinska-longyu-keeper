@@ -61,6 +61,54 @@ def log(*a):
         pass
 
 
+# ---------------- pretty display helpers ----------------
+
+def fmt_dur(sec):
+    sec = max(0, int(sec))
+    h, rem = divmod(sec, 3600)
+    m = rem // 60
+    if h >= 1:
+        return f"{h}j {m:02d}m"
+    if m >= 1:
+        return f"{m}m"
+    return f"{sec} dtk"
+
+
+def fmt_long(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    s = f"{v:,.4f}".rstrip("0").rstrip(",")
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fmt_status(st):
+    """One readable line from the /v1/mining/status payload."""
+    day = st.get("day", "?")
+    streak = st.get("streakDays", 0)
+    parts = [f"📊 Hari ke-{day}", f"🔥 Streak {streak} hari"]
+    session = st.get("session")
+    now = int(time.time())
+    if session:
+        try:
+            ends = int(session.get("endsAt") or 0)
+        except (TypeError, ValueError):
+            ends = 0
+        checks = session.get("chainChecks", "?")
+        out = session.get("lastCheckedOutput", "?")
+        if ends > now:
+            parts.append(f"⛏️ Sesi JALAN — sisa {fmt_dur(ends - now)}")
+        else:
+            parts.append("⌛ Sesi sudah HABIS")
+        parts.append(f"chain check {checks} · output #{out}")
+    elif st.get("canStart"):
+        parts.append("⏸️ Tidak ada sesi — siap mulai baru")
+    else:
+        parts.append("⏸️ Tidak ada sesi aktif")
+    return " · ".join(parts)
+
+
 # ---------------- minimal Keccak-256 (pure python) ----------------
 _RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A,
        0x8000000080008000, 0x000000000000808B, 0x0000000080000001,
