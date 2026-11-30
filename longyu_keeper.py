@@ -240,7 +240,7 @@ class Keeper:
             self.state.update(accessToken=body["accessToken"],
                               refreshToken=body["refreshToken"])
             self.save()
-            log("token refreshed")
+            log("🔑 Token akses diperbarui")
             return True
         log("REFRESH FAILED", status, body)
         return False
@@ -297,7 +297,10 @@ class Keeper:
             s2, b2 = self.api("POST", "/v1/device/attest",
                               {"challengeId": body["challengeId"],
                                "token": "skipped"})
-            log("device attest (no human check):", s2, b2)
+            if s2 == 200:
+                log("🛡️ Device attest OK — tanpa cek manusia")
+            else:
+                log("device attest failed:", s2, b2)
         else:
             log("BLOCKER: server demands human check (Turnstile) for this "
                 "client; cannot attest headlessly — trying mining anyway")
@@ -322,7 +325,10 @@ class Keeper:
                 "(pulseRequired); cannot start headlessly")
             return False
         status, body = self.api("POST", "/v1/mining/start", payload)
-        log("mining/start:", status, json.dumps(body)[:200])
+        if status == 200:
+            log("🚀 Sesi baru DIMULAI — selamat mining, Bos!")
+        else:
+            log("⚠️ mining/start gagal:", status, json.dumps(body)[:200])
         self.note_retry_after(status, body)
         return status == 200
 
@@ -331,7 +337,7 @@ class Keeper:
         status, body = self.api("POST", "/v1/mining/check",
                                 {"index": cp["index"], "parts": cp["parts"]})
         if status != 200:
-            log("mining/check failed", status, body)
+            log(f"⚠️ Heartbeat gagal ({status}) —", body)
             self.note_retry_after(status, body)
         return status == 200
 
@@ -346,7 +352,8 @@ class Keeper:
         m = re.search(r"retry in (\d+) minute", msg)
         if m:
             self.retry_after_sec = int(m.group(1)) * 60 + 30
-            log(f"rate-limited: backing off {self.retry_after_sec}s")
+            log(f"⏳ Kena rate limit — tidur {fmt_dur(self.retry_after_sec)} "
+                "sesuai perintah server, lalu lanjut sendiri")
 
     def maybe_claim(self):
         status, body = self.api("GET", "/v1/rewards")
@@ -355,8 +362,12 @@ class Keeper:
         claimable = float(body.get("claimable") or 0)
         if claimable > 0:
             s2, b2 = self.api("POST", "/v1/rewards/claim", {})
-            log("rewards/claim:", s2, json.dumps(b2)[:200],
-                f"(claimable was {claimable})")
+            if s2 == 200:
+                log(f"🎁 KLAIM BERHASIL — +{fmt_long(claimable)} LONG "
+                    "masuk wallet (terkunci s.d. TGE)")
+            else:
+                log("⚠️ Klaim gagal:", s2, json.dumps(b2)[:200],
+                    f"(claimable was {claimable})")
 
     def load_network(self):
         status, body = http_json(API + "/v1/network")
@@ -368,7 +379,11 @@ class Keeper:
     def run(self, once=False):
         self.load_network()
         status, me = self.api("GET", "/v1/me")
-        log("me:", status, json.dumps(me)[:160])
+        if status == 200:
+            log(f"👤 Login OK — @{me.get('xUsername', '?')} · "
+                "keeper Longyu mulai bekerja")
+        else:
+            log("me:", status, json.dumps(me)[:160])
         self.ensure_device()
         last_claim_check = 0
         while True:
@@ -380,7 +395,7 @@ class Keeper:
                 time.sleep(300)
                 continue
             session = st.get("session")
-            log("status:", json.dumps(st)[:220])
+            log(fmt_status(st))
             now = int(time.time())
             session_active = False
             if session:
@@ -392,7 +407,7 @@ class Keeper:
                 self.heartbeat()
             else:
                 if session:
-                    log("previous session expired; starting a new one")
+                    log("⌛ Sesi lama sudah habis — mulai sesi baru…")
                 if self.start_session():
                     self.heartbeat()
                 elif once:
