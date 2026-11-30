@@ -51,9 +51,29 @@ HEARTBEAT_SEC = 60
 LOG_FILE = os.path.join(HERE, "longyu_keeper.log")
 
 
+USE_COLOR = sys.stdout.isatty()
+
+
+def _color_for(text):
+    if "BLOCKER" in text or "gagal" in text or "failed" in text:
+        return "31"  # red
+    if "⚠️" in text or "⏳" in text or "⌛" in text:
+        return "33"  # yellow
+    if "📊" in text:
+        return "36"  # cyan
+    if any(k in text for k in ("🚀", "🎁", "👤", "🛡️", "🔑", "✅")):
+        return "32"  # green
+    return None
+
+
 def log(*a):
     line = time.strftime("%Y-%m-%d %H:%M:%S") + " " + " ".join(str(x) for x in a)
-    print(line, flush=True)
+    shown = line
+    if USE_COLOR:
+        code = _color_for(line)
+        if code:
+            shown = f"\033[{code}m{line}\033[0m"
+    print(shown, flush=True)
     try:
         with open(LOG_FILE, "a") as f:
             f.write(line + "\n")
@@ -72,6 +92,13 @@ def fmt_dur(sec):
     if m >= 1:
         return f"{m}m"
     return f"{sec} dtk"
+
+
+def fmt_clock(sec):
+    sec = max(0, int(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}j {m:02d}m {s:02d}dtk"
 
 
 def fmt_long(x):
@@ -355,6 +382,28 @@ class Keeper:
             log(f"⏳ Kena rate limit — tidur {fmt_dur(self.retry_after_sec)} "
                 "sesuai perintah server, lalu lanjut sendiri")
 
+    def sleep_countdown(self, seconds):
+        """Sleep while showing a live one-line countdown on the terminal
+        (session time left + seconds to the next check). Falls back to a
+        plain sleep when stdout is not a TTY (log files stay clean)."""
+        if not USE_COLOR:
+            time.sleep(seconds)
+            return
+        left = int(seconds)
+        while left > 0:
+            msg = f"cek berikutnya {left} dtk"
+            ends = getattr(self, "session_ends", None)
+            if ends:
+                rem = ends - int(time.time())
+                if rem > 0:
+                    msg = f"⛏️ sesi sisa {fmt_clock(rem)} · " + msg
+            sys.stdout.write("\r\033[K\033[90m⏳ " + msg + "\033[0m")
+            sys.stdout.flush()
+            time.sleep(1)
+            left -= 1
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
     def maybe_claim(self):
         status, body = self.api("GET", "/v1/rewards")
         if status != 200:
@@ -392,15 +441,19 @@ class Keeper:
                 log("status failed", status, st)
                 if once:
                     return
-                time.sleep(300)
+                self.sleep_countdown(300)
                 continue
             session = st.get("session")
             log(fmt_status(st))
             now = int(time.time())
             session_active = False
+            self.session_ends = None
             if session:
                 try:
-                    session_active = int(session.get("endsAt") or 0) > now
+                    ends_at = int(session.get("endsAt") or 0)
+                    session_active = ends_at > now
+                    if session_active:
+                        self.session_ends = ends_at
                 except (TypeError, ValueError):
                     session_active = False
             if session_active:
@@ -418,10 +471,10 @@ class Keeper:
             if once:
                 return
             if getattr(self, "retry_after_sec", 0):
-                time.sleep(self.retry_after_sec)
+                self.sleep_countdown(self.retry_after_sec)
                 self.retry_after_sec = 0
             else:
-                time.sleep(HEARTBEAT_SEC)
+                self.sleep_countdown(HEARTBEAT_SEC)
 
 
 if __name__ == "__main__":
