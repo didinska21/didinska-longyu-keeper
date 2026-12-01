@@ -366,7 +366,8 @@ class Keeper:
         if int(time.time()) < getattr(self, "check_backoff_until", 0):
             return False  # still serving a /mining/check rate-limit penalty
         cp = self.chain_parts()
-        if cp["index"] <= getattr(self, "last_check_index", 0):
+        idx = int(cp["index"])  # chain_parts returns the index as a string
+        if idx <= getattr(self, "last_check_index", 0):
             return True  # no new L2 output since last check — skip the call
         status, body = self.api("POST", "/v1/mining/check",
                                 {"index": cp["index"], "parts": cp["parts"]})
@@ -374,7 +375,7 @@ class Keeper:
             log(f"⚠️ Heartbeat gagal ({status}) —", body)
             self.note_retry_after(status, body, "check")
             return False
-        self.last_check_index = cp["index"]
+        self.last_check_index = idx
         return True
 
     def note_retry_after(self, status, body, action="check"):
@@ -436,6 +437,23 @@ class Keeper:
             self.l2_rpc = body.get("l2RpcUrl") or self.l2_rpc
             self.oracle = body.get("outputOracle") or self.oracle
 
+    def safe_heartbeat(self):
+        """A failed cycle (RPC hiccup, type surprise) must never kill the
+        keeper — log it and let the next cycle try again."""
+        try:
+            self.heartbeat()
+        except Exception as exc:
+            log(f"⚠️ Heartbeat error ({type(exc).__name__}: {exc}) "
+                "— dicoba lagi putaran berikut")
+
+    def safe_start(self):
+        try:
+            return self.start_session()
+        except Exception as exc:
+            log(f"⚠️ Start sesi error ({type(exc).__name__}: {exc}) "
+                "— dicoba lagi putaran berikut")
+            return False
+
     def run(self, once=False):
         self.load_network()
         status, me = self.api("GET", "/v1/me")
@@ -475,16 +493,20 @@ class Keeper:
                 except (TypeError, ValueError):
                     session_active = False
             if session_active:
-                self.heartbeat()
+                self.safe_heartbeat()
             else:
                 if session:
                     log("⌛ Sesi lama sudah habis — mulai sesi baru…")
-                if self.start_session():
-                    self.heartbeat()
+                if self.safe_start():
+                    self.safe_heartbeat()
                 elif once:
                     return
             if time.time() - last_claim_check > 3600:
-                self.maybe_claim()
+                try:
+                    self.maybe_claim()
+                except Exception as exc:
+                    log(f"⚠️ Cek klaim error ({type(exc).__name__}: {exc}) "
+                        "— dicoba lagi jam berikutnya")
                 last_claim_check = time.time()
             if once:
                 return
