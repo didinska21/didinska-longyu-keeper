@@ -333,9 +333,12 @@ class Keeper:
                 "client; cannot attest headlessly — trying mining anyway")
 
     def start_session(self):
+        if int(time.time()) < getattr(self, "start_backoff_until", 0):
+            return False  # start path is parked by a rate-limit penalty
         status, ch = self.api("POST", "/v1/mining/challenge", {})
         if status != 200:
             log("mining/challenge failed", status, ch)
+            self.note_retry_after(status, ch, "start")
             return False
         work = ch.get("work") or {}
         payload = {"challengeId": ch["challengeId"]}
@@ -356,21 +359,28 @@ class Keeper:
             log("🚀 Sesi baru DIMULAI — selamat mining, Bos!")
         else:
             log("⚠️ mining/start gagal:", status, json.dumps(body)[:200])
-        self.note_retry_after(status, body)
+        self.note_retry_after(status, body, "start")
         return status == 200
 
     def heartbeat(self):
+        if int(time.time()) < getattr(self, "check_backoff_until", 0):
+            return False  # still serving a /mining/check rate-limit penalty
         cp = self.chain_parts()
+        if cp["index"] <= getattr(self, "last_check_index", 0):
+            return True  # no new L2 output since last check — skip the call
         status, body = self.api("POST", "/v1/mining/check",
                                 {"index": cp["index"], "parts": cp["parts"]})
         if status != 200:
             log(f"⚠️ Heartbeat gagal ({status}) —", body)
-            self.note_retry_after(status, body)
-        return status == 200
+            self.note_retry_after(status, body, "check")
+            return False
+        self.last_check_index = cp["index"]
+        return True
 
-    def note_retry_after(self, status, body):
-        """On HTTP 429, remember the server's 'retry in N minutes' so the
-        main loop can back off instead of hammering the endpoint."""
+    def note_retry_after(self, status, body, action="check"):
+        """On HTTP 429, park only the offending action until the server's
+        'retry in N minutes' has passed. The main loop keeps running, so a
+        session boundary is never slept through."""
         if status != 429:
             return
         msg = ""
@@ -378,9 +388,10 @@ class Keeper:
             msg = str(body.get("message") or body.get("error") or "")
         m = re.search(r"retry in (\d+) minute", msg)
         if m:
-            self.retry_after_sec = int(m.group(1)) * 60 + 30
-            log(f"⏳ Kena rate limit — tidur {fmt_dur(self.retry_after_sec)} "
-                "sesuai perintah server, lalu lanjut sendiri")
+            wait = int(m.group(1)) * 60 + 30
+            setattr(self, f"{action}_backoff_until", int(time.time()) + wait)
+            log(f"⏳ Kena rate limit di {action} — aksi itu parkir "
+                f"{fmt_dur(wait)}, keeper tetap jalan")
 
     def sleep_countdown(self, seconds):
         """Sleep while showing a live one-line countdown on the terminal
@@ -444,6 +455,13 @@ class Keeper:
                 self.sleep_countdown(300)
                 continue
             session = st.get("session")
+            if session:
+                try:
+                    seen = int(session.get("lastCheckedOutput") or 0)
+                    if seen > getattr(self, "last_check_index", 0):
+                        self.last_check_index = seen
+                except (TypeError, ValueError):
+                    pass
             log(fmt_status(st))
             now = int(time.time())
             session_active = False
@@ -470,11 +488,7 @@ class Keeper:
                 last_claim_check = time.time()
             if once:
                 return
-            if getattr(self, "retry_after_sec", 0):
-                self.sleep_countdown(self.retry_after_sec)
-                self.retry_after_sec = 0
-            else:
-                self.sleep_countdown(HEARTBEAT_SEC)
+            self.sleep_countdown(HEARTBEAT_SEC)
 
 
 if __name__ == "__main__":
